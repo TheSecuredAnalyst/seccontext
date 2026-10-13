@@ -210,7 +210,7 @@ def raw_records_json(path: Path) -> str:
 
 
 # ── SecSuite network vulnerability scan (`secsuite vuln scan` → vuln_report.json) ──
-_VERSION = re.compile(r"\d+(?:\.\d+)+")
+_VERSION = re.compile(r"\d+(?:\.\d+)+(?:p\d+)?")
 _UPPER_BOUND = re.compile(
     r"(?:before|prior to|through|up to|<=?)\s*(?:version\s*)?v?(\d+(?:\.\d+)+)"
     r"|v?(\d+(?:\.\d+)+)\s*(?:and|or)\s*(?:earlier|below|lower|prior(?!\s+to))",
@@ -218,7 +218,18 @@ _UPPER_BOUND = re.compile(
 
 
 def _vtuple(v: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in v.split("."))
+    # "9.6p1" -> (9, 6, 0, 1): OpenSSH's portable patch sorts after 9.6.0.
+    base, _, patch = v.partition("p")
+    parts = [int(x) for x in base.split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    parts.append(int(patch) if patch.isdigit() else 0)
+    return tuple(parts)
+
+
+def _precise(v: str) -> bool:
+    """Enough version detail to compare: x.y.z, or x.y with a patch level (9.6p1)."""
+    return v.count(".") >= 2 or "p" in v
 
 
 def cve_match_doubts(cve_text: str, product: str, name: str, version: str) -> list[str]:
@@ -240,7 +251,15 @@ def cve_match_doubts(cve_text: str, product: str, name: str, version: str) -> li
     # Oracle's fixed wording names the exact component: "Vulnerability in the MySQL
     # Shell product of Oracle MySQL". For a detected server only "<X> Server" fits.
     oracle = re.search(r"vulnerability in the (.+?) product of oracle", text)
+    # "... identified in Pulpcore when deployed with Gunicorn ...": the subject of
+    # "in <X>" is the vulnerable product; our product only appears as the thing it
+    # is "deployed with" / "used with" / "running on" — i.e. the environment.
+    subject = re.search(r"\b(?:identified in|vulnerability in|flaw in|issue in|bug in|found in)\s+"
+                        r"([\w.+-]+(?:\s+[\w.+-]+){0,2}?)\s+"
+                        r"(?:when|while|if)?\s*(?:deployed|used|running|combined|together|in conjunction)\b", text)
     if terms and defines and not any(t in defines.group(1) for t in terms):
+        doubts.append("likely-mismatch")
+    elif terms and subject and not any(t in subject.group(1) for t in terms):
         doubts.append("likely-mismatch")
     elif oracle and any(t in oracle.group(1) for t in terms) and \
             set(oracle.group(1).split()) - terms - {"server"}:
@@ -257,7 +276,7 @@ def cve_match_doubts(cve_text: str, product: str, name: str, version: str) -> li
         doubts.append("likely-mismatch")
     found = _VERSION.search(version or "")
     # Only compare a precise version ("2.4" vs "before 2.4.6" can't be decided).
-    if found and found.group(0).count(".") >= 2:
+    if found and _precise(found.group(0)):
         mine = _vtuple(found.group(0))
         # Bounds from a higher major line belong to another product line
         # (MariaDB 10.x listed in a MySQL 5.x CVE), so they say nothing here.

@@ -66,3 +66,30 @@ def test_correlation_ignores_doubtful_cve_matches():
     s.add_many([Item(kind="finding", title="CVE-2099-0001 — nginx 1.28.3", host="10.0.0.9", port=80,
                      source="vulnscan.cve_lookup", severity="critical", cve="CVE-2099-0001", cvss=9.8)])
     assert correlate.run(s) >= 1
+
+
+# Real matches from the 172.22.200.152 production scan (13 Oct 2026).
+SERVER_CASES = [
+    # Pulpcore bug, Gunicorn is only the deployment environment.
+    ("Gunicorn", "", "An authentication bypass vulnerability has been identified in Pulpcore when deployed "
+     "with Gunicorn versions prior to 22.0, due to the puppet-pulpcore configuration", ["likely-mismatch"]),
+    # OpenSSH 9.6p1 includes the "before 9.6" fixes.
+    ("OpenSSH", "9.6p1 Ubuntu 3ubuntu13.19", "In ssh in OpenSSH before 9.6, OS command injection might occur "
+     "if a user name or host name has shell metacharacters", ["likely-not-affected"]),
+    ("OpenSSH", "9.6p1 Ubuntu 3ubuntu13.19", "The SSH transport protocol with certain OpenSSH extensions, found "
+     "in OpenSSH before 9.6 and other products, allows remote attackers to bypass integrity checks", ["likely-not-affected"]),
+    ("OpenSSH", "9.6p1 Ubuntu 3ubuntu13.19", "In ssh-agent in OpenSSH before 9.6, certain destination constraints "
+     "can be incompletely applied", ["likely-not-affected"]),
+]
+
+
+@pytest.mark.parametrize("product,version,text,expected", SERVER_CASES)
+def test_server_scan_cases(product, version, text, expected):
+    assert cve_match_doubts(text, product, "", version) == expected
+
+
+def test_openssh_patch_version_is_precise():
+    from seccontext.ingest import _vtuple, _precise
+    assert _precise("9.6p1")
+    assert _vtuple("9.6p1") > _vtuple("9.6")
+    assert _vtuple("9.6p1") < _vtuple("9.7")
