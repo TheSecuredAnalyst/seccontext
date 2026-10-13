@@ -28,7 +28,10 @@ def run(store: Store, extra_rule_dirs: list[Path] | None = None) -> int:
     from modules.correlation import CorrelationEngine, build_graph, load_rules
 
     engine = CorrelationEngine(load_rules(*(extra_rule_dirs or [])))
-    findings = store.query(kind="finding", limit=100_000)
+    # Doubtful CVE matches (wrong product / older versions) must not become the
+    # evidence for a "critical path" — that would turn a false match into a headline.
+    findings = [f for f in store.query(kind="finding", limit=100_000)
+                if not any(fl.startswith("likely-") for fl in f["flags"])]
 
     by_host: dict[str, list[dict]] = defaultdict(list)
     for f in findings:

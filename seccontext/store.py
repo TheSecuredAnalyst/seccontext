@@ -158,7 +158,10 @@ class Store:
             where.append("i.cve = ?"); args.append(cve.upper())
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY i.sev_rank ASC, COALESCE(i.cvss, 0) DESC, i.occurrences DESC, i.last_seen DESC LIMIT ?"
+        # Doubtful CVE matches sort after everything else, so a likely-false
+        # "critical" cannot crowd a real "high" out of the budget.
+        sql += (" ORDER BY (i.flags LIKE '%likely-%') ASC, i.sev_rank ASC, COALESCE(i.cvss, 0) DESC,"
+                " i.occurrences DESC, i.last_seen DESC LIMIT ?")
         args.append(limit)
         return [_row(r) for r in self.db.execute(sql, args)]
 
@@ -176,6 +179,7 @@ class Store:
             "correlations": self.db.execute("SELECT COUNT(*) FROM items WHERE kind='correlation'").fetchone()[0],
             "hosts": self.db.execute("SELECT COUNT(DISTINCT host) FROM items WHERE host IS NOT NULL").fetchone()[0],
             "flagged": self.db.execute("SELECT COUNT(*) FROM items WHERE flags LIKE '%possible-injection%'").fetchone()[0],
+            "doubtful": self.db.execute("SELECT COUNT(*) FROM items WHERE flags LIKE '%likely-%'").fetchone()[0],
             "raw_tokens": sum(s["raw_tokens"] for s in sources),
             "sources": sources,
         }

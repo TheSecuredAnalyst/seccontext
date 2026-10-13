@@ -21,7 +21,7 @@ def _port_in(text: str) -> int | None:
 
 
 def detect(path: Path) -> str:
-    """'secsuite-db' | 'sarif' | 'secsuite-json' | 'secsuite-audit'."""
+    """'secsuite-db' | 'sarif' | 'secsuite-json' | 'secsuite-audit' | 'secsuite-vuln'."""
     with open(path, "rb") as fh:
         head = fh.read(16)
     if head.startswith(b"SQLite format 3"):
@@ -29,6 +29,8 @@ def detect(path: Path) -> str:
     doc = json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
     if isinstance(doc, dict) and "runs" in doc and ("$schema" in doc or "version" in doc):
         return "sarif"
+    if isinstance(doc, dict) and "scan_date" in doc and isinstance(doc.get("results"), list) and "total_services" in doc:
+        return "secsuite-vuln"
     if isinstance(doc, dict) and "audit_date" in doc and "hostname" in doc and isinstance(doc.get("findings"), list):
         return "secsuite-audit"
     if isinstance(doc, dict) and "findings" in doc and "target" in doc:
@@ -41,7 +43,7 @@ def detect(path: Path) -> str:
 def read(path: Path) -> tuple[str, list[Item]]:
     fmt = detect(path)
     reader = {"secsuite-db": read_secsuite_db, "sarif": read_sarif, "secsuite-json": read_secsuite_json,
-              "secsuite-audit": read_secsuite_audit}[fmt]
+              "secsuite-audit": read_secsuite_audit, "secsuite-vuln": read_secsuite_vuln}[fmt]
     return fmt, list(reader(path))
 
 
@@ -205,3 +207,96 @@ def raw_records_json(path: Path) -> str:
     finally:
         db.close()
     return json.dumps(out, indent=2, default=str)
+
+
+# ── SecSuite network vulnerability scan (`secsuite vuln scan` → vuln_report.json) ──
+_VERSION = re.compile(r"\d+(?:\.\d+)+")
+_UPPER_BOUND = re.compile(
+    r"(?:before|prior to|through|up to|<=?)\s*(?:version\s*)?v?(\d+(?:\.\d+)+)"
+    r"|v?(\d+(?:\.\d+)+)\s*(?:and|or)\s*(?:earlier|below|lower|prior(?!\s+to))",
+    re.IGNORECASE)
+
+
+def _vtuple(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in v.split("."))
+
+
+def cve_match_doubts(cve_text: str, product: str, name: str, version: str) -> list[str]:
+    """Why a keyword-matched CVE probably does not apply. Empty list = no doubt.
+
+    Keyword CVE lookups match loosely: an SSO product's CVE "matches" nginx
+    because its text mentions nginx. Two signals catch most of that:
+
+    * NVD descriptions lead with the affected product. If the matched product
+      is not named in the opening words, the CVE is about something else.
+    * Every affected version the text names is older than the version found.
+    Items are flagged, never dropped: the model is told to verify them.
+    """
+    doubts = []
+    terms = {t for t in re.split(r"[\s/_()-]+", f"{product} {name}".lower()) if len(t) >= 4}
+    text = cve_text.lower()
+    # "Authelia is a ...", "DBHub is a ...": the CVE opens by defining another product.
+    defines = re.match(r"^\W*([\w.+-]+(?:\s+[\w.+-]+){0,3})\s+(?:is|are)\s+(?:a|an|the)\b", text)
+    # Oracle's fixed wording names the exact component: "Vulnerability in the MySQL
+    # Shell product of Oracle MySQL". For a detected server only "<X> Server" fits.
+    oracle = re.search(r"vulnerability in the (.+?) product of oracle", text)
+    if terms and defines and not any(t in defines.group(1) for t in terms):
+        doubts.append("likely-mismatch")
+    elif oracle and any(t in oracle.group(1) for t in terms) and \
+            set(oracle.group(1).split()) - terms - {"server"}:
+        doubts.append("likely-mismatch")
+    # "...shipped ... in the nginx container": the product is only a part of the
+    # vulnerable thing (its container, image, plugin, module), not the subject.
+    elif terms and any(re.search(rf"\b{re.escape(t)}\s+(?:container|image|docker image|plugin|module|"
+                                 rf"extension|integration|add-?on)\b", text) for t in terms) and \
+            not any(t in " ".join(text.split()[:3]) for t in terms):
+        doubts.append("likely-mismatch")
+    # Otherwise the product should be named early. Twenty words keeps real CVEs
+    # that open with the bug ("Due to failure in validating ... CUPS ...").
+    elif terms and not any(t in " ".join(text.split()[:20]) for t in terms):
+        doubts.append("likely-mismatch")
+    found = _VERSION.search(version or "")
+    # Only compare a precise version ("2.4" vs "before 2.4.6" can't be decided).
+    if found and found.group(0).count(".") >= 2:
+        mine = _vtuple(found.group(0))
+        # Bounds from a higher major line belong to another product line
+        # (MariaDB 10.x listed in a MySQL 5.x CVE), so they say nothing here.
+        bounds = [_vtuple(m.group(1) or m.group(2)) for m in _UPPER_BOUND.finditer(cve_text)]
+        bounds = [b for b in bounds if b[0] <= mine[0]]
+        if bounds and all(mine > b for b in bounds):
+            doubts.append("likely-not-affected")
+    return doubts
+
+
+def read_secsuite_vuln(path: Path) -> Iterator[Item]:
+    doc = json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
+    for r in doc.get("results") or []:
+        host = clean(r.get("target_ip"), 255) or None
+        port = _int(r.get("port"))
+        name = clean(r.get("name"), 60)
+        product = clean(r.get("product"), 80)
+        version = clean(r.get("version"), 60)
+        svc_flags: list[str] = []
+        extra = _text(r.get("extrainfo"), svc_flags, 200)
+        label = " ".join(x for x in (product or name, version) if x) or "unknown service"
+        prov = {"file": str(path), "format": "secsuite-vuln"}
+        service_data = {"service": name, "product": product, "version": version, "protocol": r.get("protocol")}
+
+        yield Item(
+            kind="finding", title=f"Open {r.get('protocol') or 'tcp'}/{port}: {label}", severity="info",
+            source="osint.port_scan", host=host, port=port, description=extra,
+            data=service_data, seen_at=r.get("timestamp"), flags=svc_flags, provenance=prov,
+        )
+        for c in r.get("cve_details") or []:
+            flags: list[str] = []
+            cve = clean(c.get("id"), 30).upper() or None
+            desc = _text(c.get("description"), flags, 500)
+            cvss = _float(c.get("cvss_score"))
+            flags += cve_match_doubts(desc, product, name, version)
+            yield Item(
+                kind="finding", title=f"{cve} — {label} on {host}:{port}", severity=norm_severity(c.get("severity"))
+                if c.get("severity") else severity_from_cvss(cvss),
+                source="vulnscan.cve_lookup", host=host, port=port, cve=cve, cvss=cvss, description=desc,
+                data={**service_data, "cve_id": cve, "cvss_score": cvss}, seen_at=r.get("timestamp"),
+                flags=flags, provenance=prov,
+            )

@@ -172,3 +172,12 @@ def test_every_mcp_tool_is_read_only():
     from seccontext import mcp_server
     assert mcp_server.READ_ONLY.read_only_hint is True
     assert mcp_server.READ_ONLY.destructive_hint is False
+
+
+def test_generic_question_gets_the_overview_not_keyword_matches(store):
+    from seccontext.service import question_context
+    store.add_many([Item(kind="finding", title="Firewall inactive", host="h", severity="high", description="Enable it"),
+                    Item(kind="finding", title="Kernel setting", host="h", severity="medium", description="Fix: sysctl")])
+    text = question_context(Context(store), "What should I fix first on this laptop?", 800)["text"]
+    assert text.index("Firewall inactive") < text.index("Kernel setting")
+    assert "Relevant to the question" not in text

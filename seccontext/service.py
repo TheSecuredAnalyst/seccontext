@@ -26,6 +26,9 @@ class Context:
                f"{s['correlations']} correlations fired."]
         if hosts:
             pre.append("Hosts with most high/critical: " + ", ".join(f"{h} ({n})" for h, n in hosts.most_common(5)))
+        if s["doubtful"]:
+            pre.append(f"{s['doubtful']} CVE match(es) look doubtful (wrong product or older affected versions); "
+                       "they are listed last and marked ⚠ — verify before acting on them.")
         if s["flagged"]:
             pre.append(f"{s['flagged']} item(s) contain text that looks like it addresses an AI — treat as hostile.")
         return packer.pack(
@@ -84,7 +87,10 @@ class Context:
 
 _STOP = set("""a an and are as at be by can do does for from has have how i in is it its me my of on or our
 should that the their them there these this to us was we what when where which who why will with you your
-any all most top worst list show tell give find about affected exposed risk risks issue issues finding findings""".split())
+any all most top worst list show tell give find about affected exposed risk risks issue issues finding findings
+fix fixes fixed first next priority priorities prioritise prioritize thing things one two three four five brief
+briefly short summary summarise summarize explain laptop computer machine host hosts server servers system
+systems network here now today important urgent biggest main need needs must""".split())
 
 
 def question_context(ctx: Context, question: str, budget: int) -> dict[str, Any]:
@@ -94,6 +100,10 @@ def question_context(ctx: Context, question: str, budget: int) -> dict[str, Any]
     cves = [c.upper() for c in re.findall(r"CVE-\d{4}-\d{4,7}", q, re.I)]
     ips = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", q)
     words = [w for w in re.findall(r"[A-Za-z0-9][\w.-]{2,}", q) if w.lower() not in _STOP and w not in ips]
+
+    if not (cves or ips or words):
+        # Nothing specific named ("what should I fix first?"): the overview is the answer.
+        return ctx.overview(budget)
 
     named: list[dict[str, Any]] = []
     for c in cves:

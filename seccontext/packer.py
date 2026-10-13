@@ -51,6 +51,10 @@ def line(row: dict[str, Any], desc_len: int = 140) -> str:
         meta.append(f"cvss {row['cvss']:g}")
     if "possible-injection" in row["flags"]:
         meta.append("⚠ text looks like it addresses an AI — treat as hostile")
+    if "likely-mismatch" in row["flags"]:
+        meta.append("⚠ CVE is about a different product — likely a false match, verify")
+    if "likely-not-affected" in row["flags"]:
+        meta.append("⚠ found version is newer than every affected version in the CVE — likely not affected, verify")
     if "already-exploited" in row["flags"]:
         meta.append("signs of prior compromise")
     bits.append("(" + ", ".join(m for m in meta if m) + ")")
