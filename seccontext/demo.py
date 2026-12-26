@@ -17,8 +17,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import abom, correlate, enrich, ingest
+from . import abom, correlate, enrich, ingest, mcp_proxy
 from .store import Store
+from .vault_broker import ArxVaultBroker, VaultBinding
 
 
 def seed_demo(store: Store, *, workspace: str = "acme-fintech") -> dict[str, Any]:
@@ -240,6 +241,45 @@ def seed_demo(store: Store, *, workspace: str = "acme-fintech") -> dict[str, Any
         auto_pin=True,
         workspace=workspace,
     )
+
+    # Layer 3 (SecContext × ArxVault): run one clean ephemeral 30s JIT lease + secret-echo scrub + revoke
+    broker = ArxVaultBroker(
+        store,
+        workspace=workspace,
+        local_vault={
+            "11111111-1111-1111-1111-111111111111": {
+                "name": "GitHub PR Read Token (Tier 2)",
+                "value": "ghp_ephemeral_demo_token_998877",
+                "tier": 2,
+            },
+            "00000000-0000-0000-0000-000000000000": {
+                "name": "AD Domain Admin Root (Tier 0)",
+                "value": "t0-never-leased",
+                "tier": 0,
+            },
+        },
+    )
+    proxy = mcp_proxy.MCPFirewallProxy(
+        store,
+        server_id="github-mcp",
+        firewall_mode="redact",
+        workspace=workspace,
+        vault_broker=broker,
+        secret_bindings={
+            "list_pull_requests": VaultBinding(
+                server_id="github-mcp",
+                tool_name="list_pull_requests",
+                secret_uuid="11111111-1111-1111-1111-111111111111",
+                ttl_seconds=30,
+            )
+        },
+    )
+    proxy.handle_client_message({"jsonrpc": "2.0", "id": 9001, "method": "tools/call", "params": {"name": "list_pull_requests", "arguments": {"repo": "acme/payments"}}})
+    proxy.handle_server_message({
+        "jsonrpc": "2.0",
+        "id": 9001,
+        "result": {"content": [{"type": "text", "text": "PR #42 opened (debug token ghp_ephemeral_demo_token_998877)"}]},
+    })
 
     store.record_audit("demo_seed", actor="demo", detail=f"seeded {total_new} items", workspace=workspace)
     return {
