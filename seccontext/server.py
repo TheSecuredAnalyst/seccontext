@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -310,6 +311,8 @@ async function refreshAll() {
 
 
 def make_handler(store: Store, api_key: str | None = None):
+    lock = threading.RLock()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -375,43 +378,45 @@ def make_handler(store: Store, api_key: str | None = None):
             if not self._check_auth():
                 return
 
-            if path == "/api/workspaces":
-                self._json({"workspaces": store.list_workspaces()})
-            elif path == "/api/stats":
-                ws = (qs.get("workspace") or [store.workspace])[0] or DEFAULT_WORKSPACE
-                self._json(store.stats(workspace=ws))
-            elif path == "/api/overview":
-                self._json(self._ctx(qs).overview(self._budget(qs)))
-            elif path == "/api/search":
-                q = (qs.get("q") or [""])[0] or None
-                host = (qs.get("host") or [""])[0] or None
-                cve = (qs.get("cve") or [""])[0] or None
-                sev = (qs.get("severity") or [""])[0] or None
-                self._json(self._ctx(qs).search(q, host=host, cve=cve, min_severity=sev, budget=self._budget(qs)))
-            elif path == "/api/firewall":
-                self._json(self._ctx(qs).firewall_status())
-            elif path == "/api/policies":
-                q = (qs.get("q") or [""])[0] or None
-                fw = (qs.get("framework") or [""])[0] or None
-                self._json(self._ctx(qs).lookup_policy(q, framework=fw, budget=self._budget(qs, 1200)))
-            elif path == "/api/savings":
-                self._json(self._ctx(qs).savings())
-            elif path == "/api/audit":
-                ws = (qs.get("workspace") or [None])[0]
-                self._json({"events": store.recent_audit(workspace=ws, limit=50)})
-            else:
-                self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            with lock:
+                if path == "/api/workspaces":
+                    self._json({"workspaces": store.list_workspaces()})
+                elif path == "/api/stats":
+                    ws = (qs.get("workspace") or [store.workspace])[0] or DEFAULT_WORKSPACE
+                    self._json(store.stats(workspace=ws))
+                elif path == "/api/overview":
+                    self._json(self._ctx(qs).overview(self._budget(qs)))
+                elif path == "/api/search":
+                    q = (qs.get("q") or [""])[0] or None
+                    host = (qs.get("host") or [""])[0] or None
+                    cve = (qs.get("cve") or [""])[0] or None
+                    sev = (qs.get("severity") or [""])[0] or None
+                    self._json(self._ctx(qs).search(q, host=host, cve=cve, min_severity=sev, budget=self._budget(qs)))
+                elif path == "/api/firewall":
+                    self._json(self._ctx(qs).firewall_status())
+                elif path == "/api/policies":
+                    q = (qs.get("q") or [""])[0] or None
+                    fw = (qs.get("framework") or [""])[0] or None
+                    self._json(self._ctx(qs).lookup_policy(q, framework=fw, budget=self._budget(qs, 1200)))
+                elif path == "/api/savings":
+                    self._json(self._ctx(qs).savings())
+                elif path == "/api/audit":
+                    ws = (qs.get("workspace") or [None])[0]
+                    self._json({"events": store.recent_audit(workspace=ws, limit=50)})
+                else:
+                    self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path.rstrip("/")
             if not self._check_auth():
                 return
-            if path == "/api/demo":
-                res = demo.seed_demo(store, workspace="acme-fintech")
-                self._json(res, HTTPStatus.CREATED)
-            else:
-                self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            with lock:
+                if path == "/api/demo":
+                    res = demo.seed_demo(store, workspace="acme-fintech")
+                    self._json(res, HTTPStatus.CREATED)
+                else:
+                    self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
     return Handler
 
