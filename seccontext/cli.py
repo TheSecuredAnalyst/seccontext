@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 from . import correlate as correlation
-from . import demo, enrich, ingest, llm, policies, server
+from . import demo, enrich, evolve, ingest, llm, mcp_proxy, policies, server
 from .sanitize import VALID_MODES
 from .service import DEFAULT_BUDGET, Context, question_context
 from .store import DEFAULT_DB, DEFAULT_WORKSPACE, Store
@@ -196,6 +196,53 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def cmd_self_check(args) -> int:
+    r = evolve.run_self_check()
+    print(f"Firewall Immunity Score: {r.immunity_score}% ({r.blocked_attacks}/{r.total_attacks} attacks blocked)")
+    print(f"Benign False-Positive Rate: {r.fp_rate}% ({r.false_positives}/{r.total_benign} benign samples)")
+    print(f"Signed Dynamic Immune Rules Loaded: {r.dynamic_rules_loaded}")
+    for bp in r.bypasses:
+        print(f"  BYPASS [{bp['id']}] ({bp.get('family')}): {bp.get('payload') or bp.get('fields')}")
+    return 0 if (not r.bypasses and r.false_positives == 0) else 1
+
+
+def cmd_evolve(args) -> int:
+    res = evolve.evolve_firewall()
+    b, a = res["before"], res["after"]
+    print(f"Before: {b['immunity_score']}% immunity ({b['blocked_attacks']}/{b['total_attacks']}), {b['fp_rate']}% FP")
+    print(f"After:  {a['immunity_score']}% immunity ({a['blocked_attacks']}/{a['total_attacks']}), {a['fp_rate']}% FP")
+    print(f"Rules added: {res['added_rules']}  rejected: {res['rejected_rules']}")
+    if res["pack_path"]:
+        print(f"Signed Immune Pack saved: {res['pack_path']}")
+    return 0
+
+
+def cmd_proxy(args) -> int:
+    upstream = list(args.upstream or [])
+    if upstream and upstream[0] == "--":
+        upstream = upstream[1:]
+    if not upstream:
+        print("Usage: seccontext proxy -- <upstream_mcp_command> [args...]", file=sys.stderr)
+        return 1
+    return mcp_proxy.run_stdio_proxy(
+        upstream,
+        _store(args),
+        server_id=args.server_id,
+        firewall_mode=args.firewall,
+        auto_pin=not args.strict_abom,
+        workspace=args.workspace,
+    )
+
+
+def cmd_verify_ledger(args) -> int:
+    res = _store(args).verify_flight_recorder()
+    if res["valid"]:
+        print(f"OK — AI Flight Recorder SHA-256 hash chain verified ({res['entries']} entries, head={res['head_hash'][:16]}…).")
+        return 0
+    print(f"TAMPERED — Flight Recorder chain broken at entry #{res['broken_at']} ({res['reason']}).", file=sys.stderr)
+    return 1
+
+
 def cmd_mcp(args) -> int:
     from . import mcp_server
     os.environ["SECCONTEXT_DB"] = str(args.db)
@@ -257,6 +304,16 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--port", type=int, default=8787)
     sp.add_argument("--api-key", default=None, help="optional Bearer API key")
     sp.set_defaults(fn=cmd_serve)
+
+    sub.add_parser("self-check", help="run adversarial self-red-team & benign FP regression check").set_defaults(fn=cmd_self_check)
+    sub.add_parser("evolve", help="run self-check and synthesize signed declarative Immune Rule Packs").set_defaults(fn=cmd_evolve)
+    sub.add_parser("verify-ledger", help="cryptographically verify SHA-256 AI Flight Recorder integrity").set_defaults(fn=cmd_verify_ledger)
+
+    sp = sub.add_parser("proxy", help="run inline MCP Firewall Proxy with ABOM rug-pull blocker")
+    sp.add_argument("--server-id", default=None, help="name for upstream MCP server in ABOM lockfile")
+    sp.add_argument("--strict-abom", action="store_true", help="block any unpinned tool instead of auto-pinning")
+    sp.add_argument("upstream", nargs=argparse.REMAINDER, help="upstream MCP server command after --")
+    sp.set_defaults(fn=cmd_proxy)
 
     sub.add_parser("mcp", help="run the read-only MCP server on stdio").set_defaults(fn=cmd_mcp)
 

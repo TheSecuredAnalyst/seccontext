@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -72,7 +73,20 @@ CREATE TABLE IF NOT EXISTS audit_log (
     query       TEXT,
     tokens      INTEGER DEFAULT 0,
     blocked     INTEGER DEFAULT 0,
-    detail      TEXT
+    detail      TEXT,
+    prev_hash   TEXT NOT NULL DEFAULT 'GENESIS',
+    entry_hash  TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS abom_tools (
+    workspace   TEXT NOT NULL DEFAULT 'default',
+    server_id   TEXT NOT NULL,
+    tool_name   TEXT NOT NULL,
+    sha256      TEXT NOT NULL,
+    description TEXT,
+    status      TEXT NOT NULL DEFAULT 'pinned',
+    pinned_at   TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (workspace, server_id, tool_name)
 );
 """
 
@@ -102,11 +116,16 @@ class Store:
                 pass
 
     def _migrate(self) -> None:
-        """Upgrade v0.1 databases seamlessly in place."""
+        """Upgrade v0.1/v1.0 databases seamlessly in place."""
         for tbl in ("items", "sources"):
             cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({tbl})")}
             if "workspace" not in cols:
                 self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN workspace TEXT NOT NULL DEFAULT 'default'")
+        audit_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(audit_log)")}
+        if "prev_hash" not in audit_cols:
+            self.db.execute("ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT 'GENESIS'")
+        if "entry_hash" not in audit_cols:
+            self.db.execute("ALTER TABLE audit_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_items_ws ON items(workspace, sev_rank)")
         self.db.commit()
 
@@ -212,6 +231,31 @@ class Store:
         self.db.commit()
         return n
 
+    @staticmethod
+    def _audit_hash(
+        prev_hash: str,
+        ts: str,
+        workspace: str,
+        actor: str,
+        action: str,
+        query: str | None,
+        tokens: int,
+        blocked: int,
+        detail: str | None,
+    ) -> str:
+        payload = "|".join([
+            prev_hash,
+            ts,
+            workspace,
+            actor,
+            action,
+            query or "",
+            str(tokens),
+            str(blocked),
+            detail or "",
+        ])
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
     def record_audit(
         self,
         action: str,
@@ -222,13 +266,89 @@ class Store:
         blocked: int = 0,
         detail: str | None = None,
         workspace: str | None = None,
-    ) -> None:
+    ) -> str:
+        ts = _now()
+        ws = workspace or self.workspace
+        prev_row = self.db.execute("SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        prev_hash = prev_row["entry_hash"] if (prev_row and prev_row["entry_hash"]) else "GENESIS"
+        entry_hash = self._audit_hash(prev_hash, ts, ws, actor, action, query, tokens, blocked, detail)
         self.db.execute(
-            "INSERT INTO audit_log (ts, workspace, actor, action, query, tokens, blocked, detail) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            (_now(), workspace or self.workspace, actor, action, query, tokens, blocked, detail),
+            "INSERT INTO audit_log (ts, workspace, actor, action, query, tokens, blocked, detail, prev_hash, entry_hash) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (ts, ws, actor, action, query, tokens, blocked, detail, prev_hash, entry_hash),
         )
         self.db.commit()
+        return entry_hash
+
+    def verify_flight_recorder(self) -> dict[str, Any]:
+        """Cryptographically verify the SHA-256 hash chain across every Flight Recorder entry."""
+        rows = self.db.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+        expected_prev = "GENESIS"
+        head_hash = "GENESIS"
+        for r in rows:
+            if not r["entry_hash"]:
+                # Legacy unchained entry before v2.0 upgrade
+                continue
+            if r["prev_hash"] != expected_prev:
+                return {"valid": False, "entries": len(rows), "broken_at": r["id"], "reason": "prev_hash_mismatch"}
+            calc = self._audit_hash(
+                r["prev_hash"],
+                r["ts"],
+                r["workspace"],
+                r["actor"],
+                r["action"],
+                r["query"],
+                int(r["tokens"] or 0),
+                int(r["blocked"] or 0),
+                r["detail"],
+            )
+            if calc != r["entry_hash"]:
+                return {"valid": False, "entries": len(rows), "broken_at": r["id"], "reason": "entry_hash_tampered"}
+            expected_prev = r["entry_hash"]
+            head_hash = r["entry_hash"]
+        return {"valid": True, "entries": len(rows), "broken_at": None, "head_hash": head_hash}
+
+    def get_abom_tool(self, server_id: str, tool_name: str, *, workspace: str | None = None) -> dict[str, Any] | None:
+        ws = workspace or self.workspace
+        r = self.db.execute(
+            "SELECT * FROM abom_tools WHERE workspace = ? AND server_id = ? AND tool_name = ?",
+            (ws, server_id, tool_name),
+        ).fetchone()
+        return dict(r) if r else None
+
+    def record_abom_status(
+        self,
+        server_id: str,
+        tool_name: str,
+        sha256: str,
+        description: str,
+        *,
+        status: str = "pinned",
+        workspace: str | None = None,
+    ) -> None:
+        ws = workspace or self.workspace
+        now = _now()
+        existing = self.get_abom_tool(server_id, tool_name, workspace=ws)
+        if existing:
+            self.db.execute(
+                "UPDATE abom_tools SET sha256 = ?, description = ?, status = ?, updated_at = ? "
+                "WHERE workspace = ? AND server_id = ? AND tool_name = ?",
+                (sha256, description, status, now, ws, server_id, tool_name),
+            )
+        else:
+            self.db.execute(
+                "INSERT INTO abom_tools (workspace, server_id, tool_name, sha256, description, status, pinned_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (ws, server_id, tool_name, sha256, description, status, now, now),
+            )
+        self.db.commit()
+
+    def list_abom_tools(self, *, workspace: str | None = None) -> list[dict[str, Any]]:
+        ws = workspace or self.workspace
+        rows = self.db.execute(
+            "SELECT * FROM abom_tools WHERE workspace = ? ORDER BY server_id, tool_name", (ws,)
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     # ── reads ───────────────────────────────────────────────────────────
     def query(

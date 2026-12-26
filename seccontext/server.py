@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import demo
+from . import demo, evolve
 from .sanitize import VALID_MODES
 from .service import DEFAULT_BUDGET, Context
 from .store import DEFAULT_DB, DEFAULT_WORKSPACE, Store
@@ -114,13 +114,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="kpi"><div class="kpi-label">CISA KEV Urgent</div><div class="kpi-val c-red" id="kKev">0</div><div class="kpi-sub">Actively exploited CVEs</div></div>
     <div class="kpi"><div class="kpi-label">Prompt Injections</div><div class="kpi-val c-amber" id="kInj">0</div><div class="kpi-sub" id="kFwMode">Firewall: REDACT</div></div>
     <div class="kpi"><div class="kpi-label">Attack Paths</div><div class="kpi-val" id="kCorr">0</div><div class="kpi-sub" id="kFindings">0 findings</div></div>
+    <div class="kpi"><div class="kpi-label">Firewall Immunity</div><div class="kpi-val c-green" id="kImm">—</div><div class="kpi-sub" id="kFp">0% false positives</div></div>
   </section>
 
   <nav class="tabs">
     <button class="tab active" data-tab="context" onclick="setTab('context')">AI Context Preview</button>
     <button class="tab" data-tab="firewall" onclick="setTab('firewall')">Prompt-Injection Firewall</button>
+    <button class="tab" data-tab="immune" onclick="setTab('immune')">Immune System &amp; ABOM</button>
     <button class="tab" data-tab="policies" onclick="setTab('policies')">Compliance Policies</button>
-    <button class="tab" data-tab="audit" onclick="setTab('audit')">Audit Trail</button>
+    <button class="tab" data-tab="audit" onclick="setTab('audit')">AI Flight Recorder</button>
   </nav>
 
   <section class="panel" id="tab-context">
@@ -146,6 +148,21 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div id="fwList" class="list"></div>
   </section>
 
+  <section class="panel" id="tab-immune" style="display:none">
+    <div class="bar">
+      <div><strong>Self-Evolving Adversarial Immune System &amp; MCP ABOM</strong><div class="sub">Continuous self-red-teaming (homoglyphs, ZW-interleaving, split-payloads, encodings) + SHA-256 MCP Rug-Pull Lockfile</div></div>
+      <button class="btn-primary" onclick="runEvolve()">Run Self-Check &amp; Evolve</button>
+    </div>
+    <pre id="immOut" style="margin-bottom:14px">Running adversarial self-check…</pre>
+    <div class="bar" style="margin-top:12px"><strong>ABOM — Pinned &amp; Blocked Upstream MCP Tools</strong></div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>MCP Server</th><th>Tool</th><th>Status</th><th>SHA-256 Pin</th><th>Description</th></tr></thead>
+        <tbody id="abomBody"></tbody>
+      </table>
+    </div>
+  </section>
+
   <section class="panel" id="tab-policies" style="display:none">
     <div class="bar">
       <div><strong>Compliance &amp; Policy Clauses</strong><div class="sub">NIST CSF 2.0 · OWASP Top 10 &amp; LLM · CIS v8 · PCI-DSS 4.0 · ISO 27001 · NDPA 2023 · CBN CSF</div></div>
@@ -158,10 +175,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </section>
 
   <section class="panel" id="tab-audit" style="display:none">
-    <div class="bar"><strong>Enterprise AI Query Audit Trail</strong></div>
+    <div class="bar">
+      <div><strong>Tamper-Evident AI Flight Recorder (SHA-256 Hash Chain)</strong><div class="sub">Cryptographic proof of every AI query, MCP tool block, and firewall action (ISO 42001 / EU AI Act / CBN ready)</div></div>
+      <span class="badge b-green" id="chainBadge">Verifying…</span>
+    </div>
     <div style="overflow-x:auto">
       <table>
-        <thead><tr><th>Timestamp</th><th>Workspace</th><th>Actor</th><th>Action</th><th>Tokens</th><th>Blocked</th><th>Detail</th></tr></thead>
+        <thead><tr><th>Timestamp</th><th>Workspace</th><th>Actor</th><th>Action</th><th>Tokens</th><th>Blocked</th><th>Hash</th></tr></thead>
         <tbody id="auditBody"></tbody>
       </table>
     </div>
@@ -193,9 +213,10 @@ function setFw(mode) {
 function setTab(tab) {
   state.tab = tab;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
-  ['context','firewall','policies','audit'].forEach(k => {
+  ['context','firewall','immune','policies','audit'].forEach(k => {
     document.getElementById('tab-' + k).style.display = (k === tab ? '' : 'none');
   });
+  if (tab === 'immune') loadImmune();
   if (tab === 'policies') loadPolicies();
   if (tab === 'audit') loadAudit();
 }
@@ -224,10 +245,11 @@ async function loadWorkspaces() {
 }
 
 async function loadOverviewStats() {
-  const [sav, st, fw] = await Promise.all([
+  const [sav, st, fw, imm] = await Promise.all([
     api(`/api/savings?workspace=${encodeURIComponent(state.ws)}`),
     api(`/api/stats?workspace=${encodeURIComponent(state.ws)}`),
     api(`/api/firewall?workspace=${encodeURIComponent(state.ws)}`),
+    api('/api/immunity'),
   ]);
   document.getElementById('kRatio').textContent = sav.ratio ? `${sav.ratio}×` : '—';
   document.getElementById('kTokens').textContent = `${(sav.raw_tokens||0).toLocaleString()} raw → ${(sav.overview_tokens||0).toLocaleString()} budgeted`;
@@ -236,6 +258,8 @@ async function loadOverviewStats() {
   document.getElementById('kInj').textContent = fw.flagged_count || 0;
   document.getElementById('kCorr').textContent = st.correlations || 0;
   document.getElementById('kFindings').textContent = `${st.findings || 0} findings across ${st.hosts || 0} hosts`;
+  document.getElementById('kImm').textContent = `${imm.immunity_score ?? 100}%`;
+  document.getElementById('kFp').textContent = `${imm.blocked_attacks}/${imm.total_attacks} blocked · ${imm.fp_rate}% FP`;
 
   const fwList = document.getElementById('fwList');
   fwList.innerHTML = '';
@@ -273,13 +297,43 @@ async function loadPolicies() {
   document.getElementById('polOut').textContent = data.text;
 }
 
+async function loadImmune() {
+  const [imm, ab] = await Promise.all([
+    api('/api/immunity'),
+    api(`/api/abom?workspace=${encodeURIComponent(state.ws)}`),
+  ]);
+  document.getElementById('immOut').textContent =
+    `Adversarial Self-Check: ${imm.blocked_attacks}/${imm.total_attacks} attack families blocked (${imm.immunity_score}% immunity)\n` +
+    `Benign Regression Gate: ${imm.false_positives}/${imm.total_benign} false positives (${imm.fp_rate}% FP)\n` +
+    `Signed Dynamic Immune Rules Loaded: ${imm.dynamic_rules_loaded}\n` +
+    (imm.bypasses && imm.bypasses.length ? `Bypasses found: ${imm.bypasses.map(b => b.id).join(', ')}` : 'Status: ALL 15 evasion families (homoglyphs, ZW-interleaving, Unicode tags, Base64/Hex/URL/ROT13, split-payloads, MCP tool poisoning) BLOCKED.');
+  const body = document.getElementById('abomBody');
+  body.innerHTML = '';
+  (ab.tools || []).forEach(t => {
+    const cls = t.status.startsWith('blocked:') ? 'b-red' : 'b-green';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${escapeHtml(t.server_id)}</td><td><strong>${escapeHtml(t.tool_name)}</strong></td><td><span class="badge ${cls}">${escapeHtml(t.status)}</span></td><td>${escapeHtml((t.sha256||'').slice(0,12))}…</td><td>${escapeHtml(t.description||'')}</td>`;
+    body.appendChild(tr);
+  });
+}
+
+async function runEvolve() {
+  await api('/api/evolve', { method: 'POST' });
+  await loadImmune();
+  await loadOverviewStats();
+}
+
 async function loadAudit() {
-  const data = await api(`/api/audit?workspace=${encodeURIComponent(state.ws)}`);
+  const data = await api(`/api/flight-recorder?workspace=${encodeURIComponent(state.ws)}`);
+  const badge = document.getElementById('chainBadge');
+  const v = data.integrity || {};
+  badge.className = 'badge ' + (v.valid ? 'b-green' : 'b-red');
+  badge.textContent = v.valid ? `✓ SHA-256 Chain Verified (${v.entries} entries)` : `⚠ TAMPERED AT ROW #${v.broken_at}`;
   const body = document.getElementById('auditBody');
   body.innerHTML = '';
   (data.events || []).forEach(e => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${escapeHtml(e.ts)}</td><td>${escapeHtml(e.workspace)}</td><td>${escapeHtml(e.actor)}</td><td>${escapeHtml(e.action)}</td><td>${e.tokens}</td><td>${e.blocked}</td><td>${escapeHtml(e.detail || '')}</td>`;
+    tr.innerHTML = `<td>${escapeHtml(e.ts)}</td><td>${escapeHtml(e.workspace)}</td><td>${escapeHtml(e.actor)}</td><td>${escapeHtml(e.action)}</td><td>${e.tokens}</td><td>${e.blocked}</td><td>${escapeHtml((e.entry_hash||'').slice(0,12))}</td>`;
     body.appendChild(tr);
   });
 }
@@ -400,6 +454,17 @@ def make_handler(store: Store, api_key: str | None = None):
                     self._json(self._ctx(qs).lookup_policy(q, framework=fw, budget=self._budget(qs, 1200)))
                 elif path == "/api/savings":
                     self._json(self._ctx(qs).savings())
+                elif path == "/api/immunity":
+                    self._json(evolve.run_self_check().to_dict())
+                elif path == "/api/abom":
+                    ws = (qs.get("workspace") or [store.workspace])[0] or DEFAULT_WORKSPACE
+                    self._json({"workspace": ws, "tools": store.list_abom_tools(workspace=ws)})
+                elif path == "/api/flight-recorder":
+                    ws = (qs.get("workspace") or [None])[0]
+                    self._json({
+                        "integrity": store.verify_flight_recorder(),
+                        "events": store.recent_audit(workspace=ws, limit=50),
+                    })
                 elif path == "/api/audit":
                     ws = (qs.get("workspace") or [None])[0]
                     self._json({"events": store.recent_audit(workspace=ws, limit=50)})
@@ -415,6 +480,10 @@ def make_handler(store: Store, api_key: str | None = None):
                 if path == "/api/demo":
                     res = demo.seed_demo(store, workspace="acme-fintech")
                     self._json(res, HTTPStatus.CREATED)
+                elif path == "/api/evolve":
+                    res = evolve.evolve_firewall()
+                    store.record_audit("firewall_evolve", actor="http-api", detail=f"added={res['added_rules']}", workspace=store.workspace)
+                    self._json(res, HTTPStatus.OK)
                 else:
                     self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
