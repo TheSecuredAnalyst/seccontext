@@ -1,12 +1,47 @@
 [project]
 name = "seccontext"
-version = "1.0.0"
-description = "Token-budgeted, prompt-injection-firewalled security context for AI assistants, MCP agents, and SOCs."
+version = "2.0.0"
+description = "Token-budgeted AI Security Context, Self-Evolving Prompt-Injection Firewall & Inline MCP Proxy."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "AGPL-3.0-or-later"}
-authors = [{name = "Oluwagbenga Samuel Ogungbemi (TheSecuredAnalyst)"}]
+authors = [
+    {name = "Oluwagbenga Samuel Ogungbemi (TheSecuredAnalyst)", email = "info@arxamani.com"},
+]
+keywords = [
+    "cybersecurity",
+    "mcp",
+    "prompt-injection",
+    "ai-security",
+    "firewall",
+    "sarif",
+    "trivy",
+    "nuclei",
+    "devsecops",
+    "cisa-kev",
+    "abom",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://seccontext.arxamani.com"
+Documentation = "https://github.com/TheSecuredAnalyst/seccontext#readme"
+Repository = "https://github.com/TheSecuredAnalyst/seccontext"
+Issues = "https://github.com/TheSecuredAnalyst/seccontext/issues"
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.3"]

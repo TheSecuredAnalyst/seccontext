@@ -1,0 +1,25 @@
+services:
+  seccontext:
+    build: .
+    image: ghcr.io/thesecuredanalyst/seccontext:latest
+    container_name: seccontext
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      SECCONTEXT_DB: /data/seccontext.db
+      SECCONTEXT_WORKSPACE: ${SECCONTEXT_WORKSPACE:-default}
+      SECCONTEXT_FIREWALL_MODE: ${SECCONTEXT_FIREWALL_MODE:-redact}
+      # Set SECCONTEXT_API_KEY in .env to require Bearer authentication on /api/*
+      SECCONTEXT_API_KEY: ${SECCONTEXT_API_KEY:-}
+    volumes:
+      - seccontext_data:/data
+      - ./scans:/scans:ro
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  seccontext_data:

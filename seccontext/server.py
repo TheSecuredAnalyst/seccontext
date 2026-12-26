@@ -93,7 +93,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="brand">
       <div class="logo">SC</div>
       <div>
-        <h1>SecContext <span class="badge b-blue">v1.0</span></h1>
+        <h1>SecContext <span class="badge b-blue">v2.0</span></h1>
         <p class="sub">Token-Budgeted AI Security Context &amp; Prompt-Injection Firewall</p>
       </div>
     </div>
@@ -427,8 +427,13 @@ def make_handler(store: Store, api_key: str | None = None):
                 self._html(DASHBOARD_HTML)
                 return
             if path == "/api/health":
-                self._json({"ok": True, "version": "1.0.0"})
+                self._json({"ok": True, "version": "2.0.0"})
                 return
+            if path == "/landing":
+                landing = Path(__file__).resolve().parent.parent / "docs" / "index.html"
+                if landing.is_file():
+                    self._html(landing.read_text(encoding="utf-8"))
+                    return
             if not self._check_auth():
                 return
 

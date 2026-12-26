@@ -1,0 +1,106 @@
+name: "SecContext AI Security Gate & Prompt-Injection Firewall"
+description: "Ingest Trivy, Semgrep, SARIF, Nuclei, Nmap, Nessus, or Snyk scans, block indirect prompt injections, prioritize CISA KEVs, and post a token-budgeted PR security summary."
+author: "ARX AMANI Technologies (TheSecuredAnalyst)"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  scan-paths:
+    description: "Space-separated paths to scan files or directories (SARIF, Trivy JSON, Semgrep JSON, Nuclei JSONL, Nmap XML, Snyk JSON, Nessus)"
+    required: true
+  firewall-mode:
+    description: "Prompt-injection firewall policy: flag | redact | quarantine"
+    required: false
+    default: "redact"
+  token-budget:
+    description: "Maximum token budget for the AI-ready summary block"
+    required: false
+    default: "900"
+  fail-on-kev:
+    description: "Fail the CI check if actively exploited CISA KEV vulnerabilities are detected"
+    required: false
+    default: "true"
+  fail-on-injection:
+    description: "Fail the CI check if indirect prompt-injection payloads are detected in scan outputs"
+    required: false
+    default: "true"
+  fail-on-severity:
+    description: "Optional minimum severity threshold to fail on (critical | high | medium)"
+    required: false
+    default: ""
+  post-pr-comment:
+    description: "Post the Markdown report as a Pull Request comment (requires pull-requests: write)"
+    required: false
+    default: "true"
+
+outputs:
+  report-path:
+    description: "Path to the generated Markdown report"
+    value: ${{ steps.run.outputs.report_path }}
+  passed:
+    description: "Whether all configured SecContext gates passed (true/false)"
+    value: ${{ steps.run.outputs.passed }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install SecContext
+      shell: bash
+      run: pip install --no-cache-dir "${{ github.action_path }}"
+
+    - name: Run SecContext CI Gate
+      id: run
+      shell: bash
+      run: |
+        set +e
+        ARGS=(--db "${RUNNER_TEMP}/seccontext-ci.db" -w "ci" --firewall "${{ inputs.firewall-mode }}" ci-report ${{ inputs.scan-paths }} -b "${{ inputs.token-budget }}" --output "${RUNNER_TEMP}/seccontext-report.md")
+        if [ "${{ inputs.fail-on-kev }}" = "false" ]; then ARGS+=(--no-fail-on-kev); fi
+        if [ "${{ inputs.fail-on-injection }}" = "false" ]; then ARGS+=(--no-fail-on-injection); fi
+        if [ -n "${{ inputs.fail-on-severity }}" ]; then ARGS+=(--fail-on-severity "${{ inputs.fail-on-severity }}"); fi
+
+        seccontext "${ARGS[@]}"
+        RC=$?
+        echo "report_path=${RUNNER_TEMP}/seccontext-report.md" >> "$GITHUB_OUTPUT"
+        if [ "$RC" -eq 0 ]; then
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$RC"
+
+    - name: Comment on Pull Request
+      if: always() && inputs.post-pr-comment == 'true' && github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const path = process.env.RUNNER_TEMP + '/seccontext-report.md';
+          if (!fs.existsSync(path)) return;
+          const body = fs.readFileSync(path, 'utf8');
+          const { data: comments } = await github.rest.issues.listComments({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.issue.number,
+          });
+          const existing = comments.find(c => c.body && c.body.includes('SecContext Security Gate'));
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: existing.id,
+              body,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+          }

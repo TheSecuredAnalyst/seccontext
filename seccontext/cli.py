@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 from . import correlate as correlation
-from . import demo, enrich, evolve, ingest, llm, mcp_proxy, policies, server
+from . import ci_report, demo, enrich, evolve, ingest, llm, mcp_proxy, policies, server
 from .sanitize import VALID_MODES
 from .service import DEFAULT_BUDGET, Context, question_context
 from .store import DEFAULT_DB, DEFAULT_WORKSPACE, Store
@@ -243,6 +243,23 @@ def cmd_verify_ledger(args) -> int:
     return 1
 
 
+def cmd_ci_report(args) -> int:
+    res = ci_report.build_ci_report(
+        _store(args),
+        args.files,
+        workspace=args.workspace,
+        firewall_mode=args.firewall,
+        budget=args.budget,
+        fail_on_kev=args.fail_on_kev,
+        fail_on_injection=args.fail_on_injection,
+        fail_on_severity=args.fail_on_severity,
+    )
+    if args.output:
+        Path(args.output).write_text(res["markdown"], encoding="utf-8")
+    print(res["markdown"])
+    return int(res["exit_code"])
+
+
 def cmd_mcp(args) -> int:
     from . import mcp_server
     os.environ["SECCONTEXT_DB"] = str(args.db)
@@ -308,6 +325,15 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("self-check", help="run adversarial self-red-team & benign FP regression check").set_defaults(fn=cmd_self_check)
     sub.add_parser("evolve", help="run self-check and synthesize signed declarative Immune Rule Packs").set_defaults(fn=cmd_evolve)
     sub.add_parser("verify-ledger", help="cryptographically verify SHA-256 AI Flight Recorder integrity").set_defaults(fn=cmd_verify_ledger)
+
+    sp = sub.add_parser("ci-report", help="generate Markdown PR security summary and evaluate CI gates")
+    sp.add_argument("files", nargs="+", help="scan files or directories")
+    budget(sp, 900)
+    sp.add_argument("--output", default=None, help="optional path to write Markdown report")
+    sp.add_argument("--no-fail-on-kev", dest="fail_on_kev", action="store_false")
+    sp.add_argument("--no-fail-on-injection", dest="fail_on_injection", action="store_false")
+    sp.add_argument("--fail-on-severity", choices=["critical", "high", "medium", "low"], default=None)
+    sp.set_defaults(fn=cmd_ci_report)
 
     sp = sub.add_parser("proxy", help="run inline MCP Firewall Proxy with ABOM rug-pull blocker")
     sp.add_argument("--server-id", default=None, help="name for upstream MCP server in ABOM lockfile")

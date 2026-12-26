@@ -1,57 +1,59 @@
-# SecContext 1.0
+# SecContext 2.0
 
-**Token-budgeted, prompt-injection-firewalled security context for AI assistants, MCP agents, and SOCs.**
+**Token-budgeted AI Security Context, Self-Evolving Prompt-Injection Firewall & Universal Inline MCP Proxy.**
 
-Security scanners dump megabytes of noisy JSON/XML filled with attacker-controlled banners, duplicate findings, and theoretical CVEs. Feeding raw scan files to Claude, Cursor, or a local LLM wastes tokens, hides real attack paths, and exposes your AI agents to **indirect prompt injection**.
-
-**SecContext** sits between your security stack and every AI assistant:
+Security scanners and third-party MCP servers dump megabytes of noisy JSON/XML filled with attacker-controlled banners, invisible Unicode smuggling, duplicate findings, and mutating tool schemas. **SecContext** sits between your security stack, your MCP tools, and every AI agent:
 
 - **Universal Scanner Ingestion (Zero External Deps):** Auto-detects **Trivy JSON**, **Nuclei JSONL**, **Nmap XML**, **Semgrep JSON**, **Tenable Nessus `.nessus`**, **Snyk JSON**, **SARIF 2.1**, and **SecSuite** (files or directories).
-- **Multi-Layer Prompt-Injection Firewall (`flag` | `redact` | `quarantine`):** Detects invisible Unicode Tag (`U+E0000–E007F`) and BiDi smuggling *before* control stripping, Base64-encoded instructions, MCP/shell tool hijacks, role spoofing, and Markdown/webhook data exfiltration — redacting or quarantining hostile payloads before any LLM sees them.
-- **CISA KEV + EPSS Prioritisation & Doubtful-CVE Filtering:** Lifts actively exploited vulnerabilities to the top of the token budget while flagging keyword-mismatched or already-patched CVEs so false positives never crowd out real risk.
-- **Standalone Attack-Path Correlation:** Correlates exposed datastores, CISA KEVs, leaked secrets + vulns, hot hosts, and hostile AI-targeted banners out of the box (plus optional SecSuite community rules).
-- **Compliance & Policy Retrieval:** Built-in citation-ready clauses for **NIST CSF 2.0**, **OWASP Top 10 & LLM Top 10**, **CIS v8**, **PCI-DSS 4.0**, **ISO 27001**, **NDPA 2023**, and **CBN Cybersecurity Framework**, plus Markdown ingestion for your internal policies.
-- **Multi-Workspace Isolation + Audit Trail + Web Command Center:** Isolate MSSP client tenants (`-w client-name`), audit every AI query, serve a read-only **MCP server**, or launch the interactive dark-mode HTTP API & dashboard (`seccontext serve`).
-
-Defensive by design: SecContext never runs scans, never touches targets, and all 9 MCP tools are strictly read-only.
+- **6-Layer Prompt-Injection Firewall (`flag` | `redact` | `quarantine`):** Defends against invisible Unicode Tags (`U+E0000–E007F`) & zero-width interleaving, Cyrillic/Greek/Math homoglyph spoofing, Base64/Hex/URL/ROT13 encodings, cross-field split payloads, MCP tool hijacks, and Markdown/webhook data exfiltration.
+- **Self-Checking & Self-Evolving Adversarial Immune Engine:** `seccontext self-check` continuously attacks the live firewall across 15 evasion families while gating on `0%` false positives against real CVE/banner data. `seccontext evolve` synthesizes and seals SHA-256-verified declarative Immune Rule Packs (no unsafe `eval()`).
+- **Universal Inline MCP Firewall Proxy + ABOM Rug-Pull Blocker:** `seccontext proxy -- <upstream_mcp>` pins SHA-256 digests of every upstream MCP tool (`abom_tools`), blocks **Tool Poisoning** on `tools/list`, kills **Mid-Session Rug Pulls** the millisecond a tool mutates, and redacts hostile `tools/call` outputs in real time.
+- **Tamper-Evident SHA-256 AI Flight Recorder:** Every AI query, MCP block, and firewall evolution is hash-chained (`seccontext verify-ledger`) for ISO 42001, EU AI Act, SOC 2, and CBN CSF audits.
+- **CISA KEV + EPSS Prioritisation, Standalone Correlator & Compliance Clauses:** Built-in attack-path correlation and citation-ready clauses for **NIST CSF 2.0**, **OWASP Top 10 & LLM Top 10**, **CIS v8**, **PCI-DSS 4.0**, **ISO 27001**, **NDPA 2023**, and **CBN CSF**.
 
 ## Quick Start (60-Second Interactive Demo)
 
 ```bash
-pip install -e ".[mcp]"
-seccontext demo                                     # seeds realistic Trivy/Nmap/Nuclei/Semgrep scans + 3 prompt injections
-seccontext -w acme-fintech --firewall redact overview
-seccontext -w acme-fintech firewall
-seccontext -w acme-fintech savings
+pip install "seccontext[mcp]"
+seccontext demo                                     # realistic Trivy/Nmap/Nuclei/Semgrep + 3 prompt injections + ABOM rug pull
+seccontext self-check                               # 100% immunity across 15 evasion families, 0% false positives
 seccontext -w acme-fintech serve --port 8787        # interactive Web Command Center + REST API
 ```
 
-## Real-World Usage
+## Inline MCP Firewall Proxy (Stop Tool Poisoning & Rug Pulls)
 
-```bash
-seccontext -w prod ingest ./scans/                  # auto-reads Trivy, Nuclei, Nmap, Nessus, Semgrep, Snyk, SARIF
-seccontext -w prod enrich --online                  # sync CISA KEV + FIRST.org EPSS
-seccontext -w prod overview -b 1500                 # worst first, never over budget
-seccontext -w prod policy "prompt injection"        # cite OWASP / NIST / PCI / CBN / NDPA clauses
-seccontext -w prod policy --ingest corp-policy.md   # add your own internal security policies
-seccontext -w prod ask "What should I fix first?" -m llama3.1
-```
-
-### MCP Server (Claude Desktop, Cursor, Windsurf, Local Agents)
+Wrap *any* third-party MCP server in Claude Desktop, Cursor, or Windsurf:
 
 ```json
 {
   "mcpServers": {
-    "seccontext": {
+    "github-protected": {
       "command": "seccontext",
-      "args": ["-w", "prod", "--firewall", "redact", "mcp"]
+      "args": ["-w", "prod", "--firewall", "redact", "proxy", "--server-id", "github-mcp", "--", "npx", "-y", "@modelcontextprotocol/server-github"]
     }
   }
 }
 ```
 
-**9 Read-Only MCP Tools:** `security_overview`, `search_findings`, `host_findings`, `list_correlations`, `get_finding`, `firewall_status`, `inspect_quarantined`, `lookup_policy`, `token_savings`.
+## GitHub Action (PR Security Gate + AI Reviewer Protection)
 
-## Licence & Commercial Licensing
+```yaml
+- name: SecContext AI Security Gate
+  uses: TheSecuredAnalyst/seccontext@v2
+  with:
+    scan-paths: "trivy.json semgrep.sarif"
+    firewall-mode: redact
+    fail-on-kev: "true"
+    fail-on-injection: "true"
+```
 
-Open core under **AGPL-3.0-or-later**. Commercial licences (for AGPL-averse enterprises, MSSP multi-tenant deployments, SSO/RBAC, and managed advisory feeds) are available through **ARX AMANI Technologies** / [TheSecuredAnalyst](https://github.com/TheSecuredAnalyst).
+## Docker (Hardened Non-Root Container)
+
+```bash
+docker compose up -d
+# Dashboard: http://127.0.0.1:8787   Health: http://127.0.0.1:8787/api/health
+```
+
+## Commercial Licensing & Pricing
+
+Open core under **AGPL-3.0-or-later**. Commercial licenses for AGPL-averse enterprises, Team Pro (**$199/mo**), and Multi-Tenant Enterprise / MSSP deployments (**$1,500/mo** with ArxVault Zero-Standing-Secret JIT Agent Vault integration) are available at [seccontext.arxamani.com](https://seccontext.arxamani.com) / [ARX AMANI Technologies](https://arxamani.com).
