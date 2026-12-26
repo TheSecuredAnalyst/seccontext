@@ -1,0 +1,139 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//ARX AMANI Technologies//SecContext & CyberStart 2.0 Launch Calendar//EN
+CALSCALE:GREGORIAN
+METHOD:PUBLISH
+X-WR-CALNAME:ArxAmani $1M-by-40 Launch Reminders
+X-WR-TIMEZONE:Africa/Lagos
+BEGIN:VEVENT
+UID:arx-20261226-01@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20261226T090000Z
+DTEND:20261226T093000Z
+SUMMARY:Publish SecContext 2.0 to GitHub (Public) + PyPI + GHCR v2.0.0
+DESCRIPTION:1. Create empty public repo https://github.com/new?name=seccontext\n2. Push master + v2.0.0 tag\n3. Add PyPI Trusted Publisher (.github/workflows/release.yml, env: pypi)\n4. Attach seccontext.arxamani.com subdomain in Hostinger hPanel pointing to public_html/seccontext
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:Publish SecContext 2.0 to GitHub & PyPI
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20261226-02@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20261226T130000Z
+DTEND:20261226T133000Z
+SUMMARY:CyberStart 2.0: Seed 1 Campus Sprint + WhatsApp Communities Drop
+DESCRIPTION:1. Play 1 sprint on https://cyberstart.arxamani.com with your Campus/Hub tag filled so Campus Wars is live\n2. Share the 493-361 score card & Campus Wars challenge in 3MTT, NACOS, CyberGirls, GDG, and OWASP Nigeria WhatsApp groups.
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:CyberStart 2.0 Campus seed + WhatsApp drop
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20261227-01@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20261227T150000Z
+DTEND:20261227T154500Z
+SUMMARY:Publish SecContext Blog Post + Wire Polar.sh $199/mo USD Checkout
+DESCRIPTION:1. Publish ~/Projects/arxamani-blog-drafts/drafts/seccontext-mcp-rug-pulls.md to arxamani.com/blog\n2. Create Polar.sh (or Lemon Squeezy) USD Team Pro ($199/mo) checkout link\n3. Wire checkout link into seccontext.blade.php & docs/index.html.
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:Publish SecContext blog post & USD checkout
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20261228-01@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20261228T080000Z
+DTEND:20261228T090000Z
+SUMMARY:Submit SecContext 2.0 to MCP Directories & Launchpads
+DESCRIPTION:Submit SecContext 2.0 to:\n- Glama.ai (https://glama.ai/mcp/servers)\n- Smithery.ai (https://smithery.ai)\n- MCP.so (https://mcp.so)\n- PR to github.com/modelcontextprotocol/servers\n- Peerlist Launchpad & DevHunt\n- tl;dr sec newsletter (https://tldrsec.com)
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:Submit SecContext to MCP Directories & Launchpads
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20261229-01@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20261229T130000Z
+DTEND:20261229T134500Z
+SUMMARY:SecContext 2.0 Social Launch: LinkedIn, X Thread & Reddit r/netsec
+DESCRIPTION:Post the SecContext 2.0 LinkedIn founder launch, 3-tweet X thread, and r/netsec / r/devsecops technical writeup linking https://arxamani.com/products/seccontext (live interactive playground).
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:Launch SecContext 2.0 on LinkedIn, X & Reddit
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20261230-01@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20261230T090000Z
+DTEND:20261230T100000Z
+SUMMARY:Sales Outreach Batch #1: 10 Warm MSSP & AI Startup Pilot DMs
+DESCRIPTION:Send Touch-1 outreach (attach PDF of docs/enterprise-pitch-one-pager.html) to:\n- RavenHawkTech + 4 African/UK MSSPs\n- 5 AI/MCP startups & fintech AppSec leads\nGoal: book 30-min live pilot deploys on their own scans/MCP tools.
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:Send 10 MSSP & DevSecOps pilot outreach DMs
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20270101-01@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20270101T160000Z
+DTEND:20270101T164500Z
+SUMMARY:Kick Off 48-Hour Nigerian Campus Security Cup (CyberStart 2.0)
+DESCRIPTION:DM 10 NACOS, GDG on Campus, 3MTT, and CyberGirls leads and kick off the Fri-Sun 48-Hour Campus Security Cup on https://cyberstart.arxamani.com/arena/countries.
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:Launch 48-Hour Campus Security Cup
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20270104-01@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20270104T080000Z
+DTEND:20270104T090000Z
+SUMMARY:Q1 2027 Sales Sprint: Outreach Batch #2 + Touch-2 Follow-Ups + Show HN
+DESCRIPTION:1. Send Touch-2 follow-up with 1-page PDF brief to Batch #1\n2. Send Touch-1 to 10 new targets (banks, fintechs, UK/ME pentest firms)\n3. Submit Show HN for CyberStart 2.0 / SecContext 2.0 once HN account has comment karma.
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:Q1 Sales Sprint: Batch #2 + Follow-ups
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20270110-weekly@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20270110T170000Z
+DTEND:20270110T173000Z
+RRULE:FREQ=WEEKLY;COUNT=12
+SUMMARY:Weekly $1M-by-40 Scoreboard (Conversations / Pilots / USD MRR)
+DESCRIPTION:Review 4 numbers only:\n1. Sales conversations held this week (target: >=2)\n2. Active SecContext / ArxVault pilots\n3. Paying USD MRR ($199 Team Pro & $1,500 Enterprise/MSSP)\n4. GitHub stars, PyPI installs & CyberStart sprints\nRule: Sell before building any new side project until MRR >= $10k/mo.
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:Weekly $1M-by-40 Scoreboard Review
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:arx-20270708-checkpoint@arxamani.com
+DTSTAMP:20261226T071500Z
+DTSTART:20270708T080000Z
+DTEND:20270708T090000Z
+SUMMARY:Age 39 Checkpoint — 12 Months to $1M Goal (July 8, 2028)
+DESCRIPTION:1-year countdown to 40th birthday ($1M milestone). Audit SecContext ARR, MSSP reseller count, ArxVault JIT Agent Broker deployments, and strategic M&A/scale options.
+BEGIN:VALARM
+TRIGGER:-P1D
+ACTION:DISPLAY
+DESCRIPTION:Age 39 Checkpoint — 12 Months to $1M by 40
+END:VALARM
+END:VEVENT
+END:VCALENDAR
