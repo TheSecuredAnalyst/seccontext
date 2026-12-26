@@ -1,10 +1,23 @@
-"""Readers that turn tool output into ``Item``s. Format is detected from content."""
+"""Readers that turn scanner output into normalised ``Item``s.
+
+Format is auto-detected from content (never trusted from file extension alone).
+Supported formats:
+- ``trivy-json``    Trivy container/filesystem/k8s JSON (vulns, misconfigs, secrets)
+- ``nuclei-jsonl``  Nuclei JSONL or JSON array exports
+- ``nmap-xml``      Nmap ``-oX`` XML (open ports, banners, NSE script findings)
+- ``semgrep-json``  Semgrep ``--json`` SAST output
+- ``nessus-xml``    Tenable Nessus ``.nessus`` XML
+- ``snyk-json``     Snyk ``test --json`` dependency & code output
+- ``sarif``         SARIF 2.1 (CodeQL, Checkov, Gitleaks, Bandit, GitHub Code Scanning)
+- ``secsuite-db`` / ``secsuite-json`` / ``secsuite-audit`` / ``secsuite-vuln``
+"""
 
 from __future__ import annotations
 
 import json
 import re
 import sqlite3
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -13,6 +26,7 @@ from ..sanitize import clean, clean_with_flags
 
 _CVE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
 _PORT = re.compile(r"\bport\s+(\d{1,5})(?:/(?:tcp|udp))?\b", re.IGNORECASE)
+_SCAN_EXTENSIONS = {".json", ".jsonl", ".sarif", ".xml", ".nessus", ".db"}
 
 
 def _port_in(text: str) -> int | None:
@@ -20,30 +34,111 @@ def _port_in(text: str) -> int | None:
     return int(m.group(1)) if m and 0 < int(m.group(1)) < 65536 else None
 
 
+def iter_files(paths: list[Path | str]) -> list[Path]:
+    """Expand files and directories into an ordered list of candidate scan files."""
+    out: list[Path] = []
+    for raw in paths:
+        p = Path(raw)
+        if p.is_dir():
+            for child in sorted(p.rglob("*")):
+                if child.is_file() and child.suffix.lower() in _SCAN_EXTENSIONS:
+                    out.append(child)
+        else:
+            out.append(p)
+    return out
+
+
+def _is_nuclei_obj(obj: Any) -> bool:
+    return isinstance(obj, dict) and "template-id" in obj and isinstance(obj.get("info"), dict)
+
+
 def detect(path: Path) -> str:
-    """'secsuite-db' | 'sarif' | 'secsuite-json' | 'secsuite-audit' | 'secsuite-vuln'."""
+    """Detect format from file header/content."""
     with open(path, "rb") as fh:
-        head = fh.read(16)
+        head = fh.read(512)
     if head.startswith(b"SQLite format 3"):
         return "secsuite-db"
-    doc = json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
-    if isinstance(doc, dict) and "runs" in doc and ("$schema" in doc or "version" in doc):
-        return "sarif"
-    if isinstance(doc, dict) and "scan_date" in doc and isinstance(doc.get("results"), list) and "total_services" in doc:
-        return "secsuite-vuln"
-    if isinstance(doc, dict) and "audit_date" in doc and "hostname" in doc and isinstance(doc.get("findings"), list):
-        return "secsuite-audit"
-    if isinstance(doc, dict) and "findings" in doc and "target" in doc:
-        return "secsuite-json"
-    if isinstance(doc, list) and doc and isinstance(doc[0], dict) and "findings" in doc[0]:
-        return "secsuite-json"
-    raise ValueError(f"{path}: not a format SecContext reads (SecSuite JSON/DB or SARIF)")
+
+    stripped = head.lstrip()
+    if stripped.startswith(b"<"):
+        probe = stripped.decode("utf-8", errors="replace")
+        if "<NessusClientData" in probe:
+            return "nessus-xml"
+        if "<nmaprun" in probe:
+            return "nmap-xml"
+        # Scan a bit deeper in case of XML comments/DTD before root element
+        full_head = Path(path).read_text(encoding="utf-8", errors="replace")[:4096]
+        if "<NessusClientData" in full_head:
+            return "nessus-xml"
+        if "<nmaprun" in full_head:
+            return "nmap-xml"
+        raise ValueError(f"{path}: unsupported XML format (expected Nmap XML or Nessus .nessus)")
+
+    raw_text = Path(path).read_text(encoding="utf-8", errors="replace")
+    try:
+        doc = json.loads(raw_text)
+    except json.JSONDecodeError:
+        # Try JSONL (e.g. Nuclei JSONL)
+        first_line = next((ln.strip() for ln in raw_text.splitlines() if ln.strip()), "")
+        if first_line:
+            try:
+                first_obj = json.loads(first_line)
+                if _is_nuclei_obj(first_obj):
+                    return "nuclei-jsonl"
+            except json.JSONDecodeError:
+                pass
+        raise ValueError(f"{path}: not valid JSON, JSONL, XML, or SQLite")
+
+    if isinstance(doc, dict):
+        if "runs" in doc and ("$schema" in doc or "version" in doc):
+            return "sarif"
+        if "Results" in doc and isinstance(doc.get("Results"), list) and ("ArtifactName" in doc or "SchemaVersion" in doc):
+            return "trivy-json"
+        if "results" in doc and isinstance(doc.get("results"), list) and ("version" in doc or "errors" in doc) and (
+            not doc["results"] or (isinstance(doc["results"][0], dict) and "check_id" in doc["results"][0])
+        ):
+            if "scan_date" not in doc and "total_services" not in doc:
+                return "semgrep-json"
+        if "vulnerabilities" in doc and isinstance(doc.get("vulnerabilities"), list) and (
+            "packageManager" in doc or "projectName" in doc or "ok" in doc
+        ):
+            return "snyk-json"
+        if _is_nuclei_obj(doc):
+            return "nuclei-jsonl"
+        if "scan_date" in doc and isinstance(doc.get("results"), list) and "total_services" in doc:
+            return "secsuite-vuln"
+        if "audit_date" in doc and "hostname" in doc and isinstance(doc.get("findings"), list):
+            return "secsuite-audit"
+        if "findings" in doc and "target" in doc:
+            return "secsuite-json"
+    elif isinstance(doc, list) and doc:
+        if _is_nuclei_obj(doc[0]):
+            return "nuclei-jsonl"
+        if isinstance(doc[0], dict) and "vulnerabilities" in doc[0] and "projectName" in doc[0]:
+            return "snyk-json"
+        if isinstance(doc[0], dict) and "findings" in doc[0]:
+            return "secsuite-json"
+
+    raise ValueError(
+        f"{path}: unsupported format (supported: Trivy, Nuclei, Nmap XML, Semgrep, Nessus, Snyk, SARIF, SecSuite)"
+    )
 
 
 def read(path: Path) -> tuple[str, list[Item]]:
     fmt = detect(path)
-    reader = {"secsuite-db": read_secsuite_db, "sarif": read_sarif, "secsuite-json": read_secsuite_json,
-              "secsuite-audit": read_secsuite_audit, "secsuite-vuln": read_secsuite_vuln}[fmt]
+    reader = {
+        "secsuite-db": read_secsuite_db,
+        "sarif": read_sarif,
+        "secsuite-json": read_secsuite_json,
+        "secsuite-audit": read_secsuite_audit,
+        "secsuite-vuln": read_secsuite_vuln,
+        "trivy-json": read_trivy_json,
+        "nuclei-jsonl": read_nuclei_jsonl,
+        "nmap-xml": read_nmap_xml,
+        "semgrep-json": read_semgrep_json,
+        "nessus-xml": read_nessus_xml,
+        "snyk-json": read_snyk_json,
+    }[fmt]
     return fmt, list(reader(path))
 
 
@@ -87,6 +182,345 @@ def _safe_data(data: Any, depth: int = 0) -> Any:
     if isinstance(data, (int, float, bool)) or data is None:
         return data
     return clean(data, 300)
+
+
+# ── Trivy JSON (containers, filesystem, IaC, secrets) ──────────────────────
+def _trivy_cvss(cvss_map: Any) -> float | None:
+    if not isinstance(cvss_map, dict):
+        return None
+    scores = []
+    for v in cvss_map.values():
+        if isinstance(v, dict):
+            s = _float(v.get("V3Score") or v.get("V2Score"))
+            if s is not None:
+                scores.append(s)
+    return max(scores) if scores else None
+
+
+def read_trivy_json(path: Path) -> Iterator[Item]:
+    doc = json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
+    artifact = clean(doc.get("ArtifactName"), 200) or None
+    prov = {"file": str(path), "format": "trivy-json", "artifact": artifact}
+
+    for res in doc.get("Results") or []:
+        target = clean(res.get("Target"), 255) or artifact
+        for v in res.get("Vulnerabilities") or []:
+            flags: list[str] = []
+            vid = clean(v.get("VulnerabilityID"), 40).upper()
+            pkg = clean(v.get("PkgName"), 80)
+            inst = clean(v.get("InstalledVersion"), 60)
+            fixed = clean(v.get("FixedVersion"), 60)
+            title = _text(v.get("Title") or f"{vid} in {pkg} {inst}", flags, 200)
+            desc = _text(v.get("Description"), flags)
+            cvss = _trivy_cvss(v.get("CVSS"))
+            sev = norm_severity(v.get("Severity"))
+            yield Item(
+                kind="finding",
+                title=f"{vid} — {pkg} {inst}: {title}" if vid and vid not in title else title,
+                severity=sev,
+                source="trivy.vuln",
+                host=artifact,
+                cve=vid if vid.startswith("CVE-") else _find_cve(vid, title, desc),
+                cvss=cvss,
+                description=desc + (f" Fixed in: {fixed}." if fixed else ""),
+                location=f"{target}:{pkg}@{inst}" if target and pkg else (target or pkg),
+                data=_safe_data({"package": pkg, "installed": inst, "fixed": fixed, "target": target}),
+                flags=flags,
+                provenance=prov,
+            )
+
+        for m in res.get("Misconfigurations") or []:
+            if str(m.get("Status") or "").upper() == "PASS":
+                continue
+            flags = []
+            mid = clean(m.get("ID") or m.get("AVDID"), 40)
+            title = _text(m.get("Title") or mid, flags, 200)
+            desc = _text(m.get("Message") or m.get("Description"), flags)
+            resolution = _text(m.get("Resolution"), flags, 240)
+            yield Item(
+                kind="finding",
+                title=f"{mid}: {title}" if mid and mid not in title else title,
+                severity=norm_severity(m.get("Severity")),
+                source="trivy.misconfig",
+                host=artifact,
+                description=(desc + (f" Fix: {resolution}" if resolution else "")).strip(),
+                location=target,
+                data=_safe_data({"id": mid, "type": m.get("Type")}),
+                flags=flags,
+                provenance=prov,
+            )
+
+        for sec in res.get("Secrets") or []:
+            flags = ["secret-exposure"]
+            rule_id = clean(sec.get("RuleID"), 80)
+            title = _text(sec.get("Title") or f"Hardcoded secret ({rule_id})", flags, 200)
+            line = _int(sec.get("StartLine"))
+            loc = f"{target}:{line}" if target and line else target
+            yield Item(
+                kind="finding",
+                title=title,
+                severity=norm_severity(sec.get("Severity") or "critical"),
+                source="trivy.secret",
+                host=artifact,
+                description=f"Exposed secret detected ({rule_id}). Match redacted for safety.",
+                location=loc,
+                data=_safe_data({"rule_id": rule_id, "category": sec.get("Category")}),
+                flags=flags,
+                provenance=prov,
+            )
+
+
+# ── Nuclei JSONL / JSON array ──────────────────────────────────────────────
+def read_nuclei_jsonl(path: Path) -> Iterator[Item]:
+    raw_text = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    if not raw_text:
+        return
+    try:
+        parsed = json.loads(raw_text)
+        records = parsed if isinstance(parsed, list) else [parsed]
+    except json.JSONDecodeError:
+        records = []
+        for ln in raw_text.splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                records.append(json.loads(ln))
+            except json.JSONDecodeError:
+                continue
+
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        flags: list[str] = []
+        info = r.get("info") or {}
+        cls = info.get("classification") or {}
+        tid = clean(r.get("template-id"), 80)
+        name = _text(info.get("name") or tid, flags, 200)
+        desc = _text(info.get("description") or r.get("matcher-name") or "", flags)
+        # Attacker-controlled extracted values / curl response snippets must be inspected!
+        extracted = r.get("extracted-results") or []
+        if extracted:
+            snippet = _text(" ".join(str(x) for x in extracted[:5]), flags, 240)
+            desc = (desc + f" Extracted: {snippet}").strip()
+        host = clean(r.get("ip") or r.get("host"), 255) or None
+        port = _int(r.get("port"))
+        matched_at = clean(r.get("matched-at"), 400) or None
+        cve_ids = cls.get("cve-id") or []
+        cve = (clean(cve_ids[0], 30).upper() if isinstance(cve_ids, list) and cve_ids else None) or _find_cve(
+            tid, name, desc
+        )
+        cvss = _float(cls.get("cvss-score"))
+        sev = norm_severity(info.get("severity"))
+        yield Item(
+            kind="finding",
+            title=name or tid or "(untitled)",
+            severity=sev,
+            source=f"nuclei:{tid}" if tid else "nuclei",
+            host=host,
+            port=port,
+            cve=cve,
+            cvss=cvss,
+            description=desc,
+            location=matched_at,
+            data=_safe_data({"template_id": tid, "tags": info.get("tags"), "type": r.get("type")}),
+            seen_at=r.get("timestamp"),
+            flags=flags,
+            provenance={"file": str(path), "format": "nuclei-jsonl", "template": tid},
+        )
+
+
+# ── Nmap XML (-oX) ─────────────────────────────────────────────────────────
+_INSECURE_SERVICES = {
+    21: ("ftp", "medium", "Cleartext FTP service exposed"),
+    23: ("telnet", "high", "Cleartext Telnet administrative service exposed"),
+    445: ("smb", "medium", "SMB file-sharing service exposed"),
+    3389: ("rdp", "medium", "Remote Desktop (RDP) service exposed"),
+    6379: ("redis", "high", "Redis in-memory datastore exposed on network"),
+    9200: ("elasticsearch", "high", "Elasticsearch HTTP API exposed on network"),
+    11211: ("memcached", "high", "Memcached service exposed on network"),
+    27017: ("mongodb", "high", "MongoDB database exposed on network"),
+}
+
+
+def read_nmap_xml(path: Path) -> Iterator[Item]:
+    tree = ET.parse(path)
+    root = tree.getroot()
+    prov = {"file": str(path), "format": "nmap-xml"}
+
+    for host_el in root.findall("host"):
+        status = host_el.find("status")
+        if status is not None and status.get("state") == "down":
+            continue
+        addr_el = host_el.find("address[@addrtype='ipv4']")
+        if addr_el is None:
+            addr_el = host_el.find("address")
+        hn_el = host_el.find("hostnames/hostname")
+        host = clean(
+            (addr_el.get("addr") if addr_el is not None else "") or (hn_el.get("name") if hn_el is not None else ""),
+            255,
+        ) or None
+
+        for port_el in host_el.findall("ports/port"):
+            state_el = port_el.find("state")
+            if state_el is None or state_el.get("state") != "open":
+                continue
+            port = _int(port_el.get("portid"))
+            proto = clean(port_el.get("protocol") or "tcp", 16)
+            svc_el = port_el.find("service")
+            flags: list[str] = []
+            svc_name = clean(svc_el.get("name") if svc_el is not None else "", 60)
+            product = _text(svc_el.get("product") if svc_el is not None else "", flags, 80)
+            version = _text(svc_el.get("version") if svc_el is not None else "", flags, 60)
+            extrainfo = _text(svc_el.get("extrainfo") if svc_el is not None else "", flags, 200)
+            label = " ".join(x for x in (product or svc_name, version) if x) or "unknown service"
+
+            sev = "info"
+            desc = extrainfo
+            if port in _INSECURE_SERVICES:
+                _, sev, note = _INSECURE_SERVICES[port]
+                desc = f"{note}. {extrainfo}".strip()
+
+            yield Item(
+                kind="finding",
+                title=f"Open {proto}/{port}: {label}",
+                severity=sev,
+                source="nmap.port_scan",
+                host=host,
+                port=port,
+                description=desc,
+                data=_safe_data({"service": svc_name, "product": product, "version": version, "protocol": proto}),
+                flags=flags,
+                provenance=prov,
+            )
+
+            for script_el in port_el.findall("script"):
+                sflags: list[str] = []
+                sid = clean(script_el.get("id"), 80)
+                out = _text(script_el.get("output"), sflags, 500)
+                if not out:
+                    continue
+                cve = _find_cve(sid, out)
+                is_vuln = "vuln" in sid.lower() or "VULNERABLE" in out.upper() or cve is not None
+                yield Item(
+                    kind="finding",
+                    title=f"NSE {sid} on {host}:{port}",
+                    severity="high" if is_vuln else "info",
+                    source=f"nmap.nse:{sid}",
+                    host=host,
+                    port=port,
+                    cve=cve,
+                    description=out,
+                    data=_safe_data({"script_id": sid, "service": svc_name}),
+                    flags=sflags,
+                    provenance=prov,
+                )
+
+
+# ── Semgrep JSON (--json) ──────────────────────────────────────────────────
+def read_semgrep_json(path: Path) -> Iterator[Item]:
+    doc = json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
+    prov = {"file": str(path), "format": "semgrep-json"}
+    for r in doc.get("results") or []:
+        flags: list[str] = []
+        extra = r.get("extra") or {}
+        meta = extra.get("metadata") or {}
+        check_id = clean(r.get("check_id"), 120)
+        msg = _text(extra.get("message") or check_id, flags, 500)
+        file_path = clean(r.get("path"), 300)
+        line = _int((r.get("start") or {}).get("line"))
+        loc = f"{file_path}:{line}" if file_path and line else (file_path or None)
+        sev_raw = meta.get("impact") or extra.get("severity")
+        sev = norm_severity(sev_raw)
+        cwe = meta.get("cwe")
+        yield Item(
+            kind="finding",
+            title=f"{check_id}" + (f" ({file_path})" if file_path else ""),
+            severity=sev,
+            source="semgrep",
+            cve=_find_cve(check_id, msg),
+            description=msg,
+            location=loc,
+            data=_safe_data({"check_id": check_id, "cwe": cwe, "owasp": meta.get("owasp")}),
+            flags=flags,
+            provenance=prov,
+        )
+
+
+# ── Nessus (.nessus XML) ───────────────────────────────────────────────────
+_NESSUS_SEV = {"4": "critical", "3": "high", "2": "medium", "1": "low", "0": "info"}
+
+
+def read_nessus_xml(path: Path) -> Iterator[Item]:
+    tree = ET.parse(path)
+    root = tree.getroot()
+    prov = {"file": str(path), "format": "nessus-xml"}
+
+    for rh in root.findall(".//ReportHost"):
+        host = clean(rh.get("name"), 255) or None
+        for ri in rh.findall("ReportItem"):
+            flags: list[str] = []
+            sev = _NESSUS_SEV.get(str(ri.get("severity") or "0"), "info")
+            port = _int(ri.get("port")) or None
+            plugin_id = clean(ri.get("pluginID"), 30)
+            plugin_name = _text(ri.get("pluginName"), flags, 200)
+            synopsis = _text(ri.findtext("synopsis") or ri.findtext("description") or "", flags, 450)
+            solution = _text(ri.findtext("solution") or "", flags, 200)
+            plugin_out = _text(ri.findtext("plugin_output") or "", flags, 300)
+            cve = clean(ri.findtext("cve") or "", 30).upper() or _find_cve(plugin_name, synopsis)
+            cvss = _float(ri.findtext("cvss3_base_score") or ri.findtext("cvss_base_score"))
+            desc = " ".join(x for x in (synopsis, f"Fix: {solution}" if solution else "") if x)
+            yield Item(
+                kind="finding",
+                title=plugin_name or f"Nessus plugin {plugin_id}",
+                severity=sev,
+                source=f"nessus:{plugin_id}" if plugin_id else "nessus",
+                host=host,
+                port=port,
+                cve=cve,
+                cvss=cvss,
+                description=desc,
+                data=_safe_data({"plugin_id": plugin_id, "svc_name": ri.get("svc_name"), "output": plugin_out}),
+                flags=flags,
+                provenance=prov,
+            )
+
+
+# ── Snyk JSON (snyk test --json) ───────────────────────────────────────────
+def read_snyk_json(path: Path) -> Iterator[Item]:
+    doc = json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
+    projects = doc if isinstance(doc, list) else [doc]
+    for proj in projects:
+        if not isinstance(proj, dict):
+            continue
+        pname = clean(proj.get("projectName") or proj.get("displayTargetFile"), 200) or None
+        prov = {"file": str(path), "format": "snyk-json", "project": pname}
+        for v in proj.get("vulnerabilities") or []:
+            flags: list[str] = []
+            sid = clean(v.get("id"), 60)
+            pkg = clean(v.get("packageName") or v.get("name"), 80)
+            ver = clean(v.get("version"), 60)
+            title = _text(v.get("title") or sid, flags, 200)
+            desc = _text(v.get("description") or "", flags, 450)
+            cves = (v.get("identifiers") or {}).get("CVE") or []
+            cve = (clean(cves[0], 30).upper() if isinstance(cves, list) and cves else None) or _find_cve(title, desc)
+            cvss = _float(v.get("cvssScore"))
+            fixed = v.get("fixedIn") or []
+            fix_note = f" Fixed in: {', '.join(str(x) for x in fixed[:3])}." if fixed else ""
+            yield Item(
+                kind="finding",
+                title=f"{title} in {pkg}@{ver}" if pkg else title,
+                severity=norm_severity(v.get("severity")),
+                source="snyk",
+                host=pname,
+                cve=cve,
+                cvss=cvss,
+                description=(desc + fix_note).strip(),
+                location=f"{pname}:{pkg}@{ver}" if pname and pkg else pkg,
+                data=_safe_data({"snyk_id": sid, "package": pkg, "version": ver, "fixed_in": fixed}),
+                flags=flags,
+                provenance=prov,
+            )
 
 
 # ── SecSuite JSON export (one ScanResult, or a list of them) ───────────────
@@ -233,27 +667,12 @@ def _precise(v: str) -> bool:
 
 
 def cve_match_doubts(cve_text: str, product: str, name: str, version: str) -> list[str]:
-    """Why a keyword-matched CVE probably does not apply. Empty list = no doubt.
-
-    Keyword CVE lookups match loosely: an SSO product's CVE "matches" nginx
-    because its text mentions nginx. Two signals catch most of that:
-
-    * NVD descriptions lead with the affected product. If the matched product
-      is not named in the opening words, the CVE is about something else.
-    * Every affected version the text names is older than the version found.
-    Items are flagged, never dropped: the model is told to verify them.
-    """
+    """Why a keyword-matched CVE probably does not apply. Empty list = no doubt."""
     doubts = []
     terms = {t for t in re.split(r"[\s/_()-]+", f"{product} {name}".lower()) if len(t) >= 4}
     text = cve_text.lower()
-    # "Authelia is a ...", "DBHub is a ...": the CVE opens by defining another product.
     defines = re.match(r"^\W*([\w.+-]+(?:\s+[\w.+-]+){0,3})\s+(?:is|are)\s+(?:a|an|the)\b", text)
-    # Oracle's fixed wording names the exact component: "Vulnerability in the MySQL
-    # Shell product of Oracle MySQL". For a detected server only "<X> Server" fits.
     oracle = re.search(r"vulnerability in the (.+?) product of oracle", text)
-    # "... identified in Pulpcore when deployed with Gunicorn ...": the subject of
-    # "in <X>" is the vulnerable product; our product only appears as the thing it
-    # is "deployed with" / "used with" / "running on" — i.e. the environment.
     subject = re.search(r"\b(?:identified in|vulnerability in|flaw in|issue in|bug in|found in)\s+"
                         r"([\w.+-]+(?:\s+[\w.+-]+){0,2}?)\s+"
                         r"(?:when|while|if)?\s*(?:deployed|used|running|combined|together|in conjunction)\b", text)
@@ -264,22 +683,15 @@ def cve_match_doubts(cve_text: str, product: str, name: str, version: str) -> li
     elif oracle and any(t in oracle.group(1) for t in terms) and \
             set(oracle.group(1).split()) - terms - {"server"}:
         doubts.append("likely-mismatch")
-    # "...shipped ... in the nginx container": the product is only a part of the
-    # vulnerable thing (its container, image, plugin, module), not the subject.
     elif terms and any(re.search(rf"\b{re.escape(t)}\s+(?:container|image|docker image|plugin|module|"
                                  rf"extension|integration|add-?on)\b", text) for t in terms) and \
             not any(t in " ".join(text.split()[:3]) for t in terms):
         doubts.append("likely-mismatch")
-    # Otherwise the product should be named early. Twenty words keeps real CVEs
-    # that open with the bug ("Due to failure in validating ... CUPS ...").
     elif terms and not any(t in " ".join(text.split()[:20]) for t in terms):
         doubts.append("likely-mismatch")
     found = _VERSION.search(version or "")
-    # Only compare a precise version ("2.4" vs "before 2.4.6" can't be decided).
     if found and _precise(found.group(0)):
         mine = _vtuple(found.group(0))
-        # Bounds from a higher major line belong to another product line
-        # (MariaDB 10.x listed in a MySQL 5.x CVE), so they say nothing here.
         bounds = [_vtuple(m.group(1) or m.group(2)) for m in _UPPER_BOUND.finditer(cve_text)]
         bounds = [b for b in bounds if b[0] <= mine[0]]
         if bounds and all(mine > b for b in bounds):

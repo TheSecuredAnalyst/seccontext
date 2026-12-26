@@ -1,7 +1,7 @@
 [project]
 name = "seccontext"
-version = "0.1.0"
-description = "Budgeted, de-duplicated, provenance-carrying security context for AI assistants and local models."
+version = "1.0.0"
+description = "Token-budgeted, prompt-injection-firewalled security context for AI assistants, MCP agents, and SOCs."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "AGPL-3.0-or-later"}

@@ -59,7 +59,8 @@ class Item:
     data: dict[str, Any] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)   # file, run_id, module, chain
     seen_at: str | None = None
-    flags: list[str] = field(default_factory=list)              # e.g. "possible-injection"
+    flags: list[str] = field(default_factory=list)              # e.g. "possible-injection", "cisa-kev"
+    workspace: str = "default"
 
     def key(self) -> str:
         """Composite de-duplication key.
@@ -69,6 +70,8 @@ class Item:
         """
         what = (self.cve or _norm_title(self.title)).lower()
         parts = [self.kind, (self.host or "").lower(), str(self.port or ""), what, (self.location or "").lower()]
+        if self.workspace and self.workspace != "default":
+            parts.insert(0, f"ws:{self.workspace.lower()}")
         return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
 
 

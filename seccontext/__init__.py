@@ -1,3 +1,3 @@
-"""SecContext — budgeted, de-duplicated, provenance-carrying security context for AI."""
+"""SecContext — Token-budgeted AI Security Context & Prompt-Injection Firewall."""
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
